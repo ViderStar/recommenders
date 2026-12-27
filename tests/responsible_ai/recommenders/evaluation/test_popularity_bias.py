@@ -48,14 +48,44 @@ def test_average_percentage_of_long_tail_items(train_df, reco_df):
     assert actual == pytest.approx(1)
 
 
-def test_long_tail_ties_do_not_depend_on_row_order():
-    # Item popularity: {1: 6, 2: 3, 3: 3}. Items 2 and 3 tie for the end of the short head.
-    train_df = _df(
-        [(u, 1) for u in range(6)] + [(u, i) for i in (2, 3) for u in range(3)]
-    )
+def test_long_tail_ties_are_ordered_by_item_id():
+    # Items 1 and 2 have 2 interactions each: item 1 alone reaches a share of 0.5
+    train_df = _df([(1, 2), (2, 2), (1, 1), (2, 1)])
     for df in (train_df, train_df.iloc[::-1]):
-        for item in (2, 3):
-            assert average_percentage_of_long_tail_items(df, _df([(9, item)])) == 0
+        for item, expected in ((1, 0), (2, 1)):
+            actual = average_percentage_of_long_tail_items(
+                df, _df([(9, item)]), short_head_share=0.5
+            )
+            assert actual == expected
+
+
+def test_long_tail_of_sparse_data():
+    # Item 0 has 78 of 100 interactions, items 1 to 22 have one each.
+    # The short head is {0, 1, 2}, so 20 of the 22 recommended items are in the long tail.
+    train_df = _df([(u, 0) for u in range(78)] + [(0, i) for i in range(1, 23)])
+    reco_df = _df([(99, i) for i in range(1, 23)])
+    actual = average_percentage_of_long_tail_items(train_df, reco_df)
+    assert actual == pytest.approx(20 / 22)
+
+
+def test_categorical_and_mixed_item_ids(train_df, reco_df):
+    dtype = {DEFAULT_ITEM_COL: "category"}
+    train_cat, reco_cat = train_df.astype(dtype), reco_df.astype(dtype)
+    actual = average_recommendation_popularity(train_cat, reco_cat)
+    assert actual == pytest.approx(7 / 6)
+    actual = average_percentage_of_long_tail_items(train_cat, reco_cat)
+    assert actual == pytest.approx(5 / 6)
+    # pandas maps these categorical ids to categorical counts, which cannot be filled
+    actual = average_recommendation_popularity(
+        _df([(1, 1), (2, 1), (1, 2)]).astype(dtype), _df([(2, 2)]).astype(dtype)
+    )
+    assert actual == 1
+    # Numbers are ordered before strings
+    mixed_df = _df([(1, "a"), (1, 2)])
+    actual = average_percentage_of_long_tail_items(
+        mixed_df, _df([(9, "a")]), short_head_share=0.5
+    )
+    assert actual == 1
 
 
 def test_popularity_lift(train_df, reco_df):

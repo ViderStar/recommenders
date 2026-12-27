@@ -1814,9 +1814,10 @@ def average_percentage_of_long_tail_items(
     """Calculate Average Percentage of Long Tail items (APLT), the fraction of long-tail items in
     each recommendation list averaged over users.
 
-    The short head is made of the most popular items that together account for short_head_share
-    of the interactions in train_df. All other items, including the ones that are not in train_df,
-    are long-tail items. Items with the same number of interactions are always on the same side.
+    Items are sorted by their number of interactions in train_df, and items with the same number
+    are ordered by item id. The short head is the smallest set of first items that accounts for at
+    least short_head_share of the interactions, including the item that crosses this share. All
+    other items, including the ones that are not in train_df, are long-tail items.
     The metric definition is based on formula (6) in the following reference, which also uses a
     short head with 80% of the ratings:
 
@@ -1838,13 +1839,11 @@ def average_percentage_of_long_tail_items(
         float: average fraction of long-tail items (min=0, max=1), NaN if reco_df is empty.
     """
     item_count = train_df[col_item].value_counts()
-    # Interactions of the items that are strictly more popular than each item
-    count_more_popular = (
-        (item_count.cumsum() - item_count).groupby(item_count).transform("min")
-    )
-    short_head = item_count.index[
-        count_more_popular / item_count.sum() < short_head_share
-    ]
+    # factorize also sorts categorical ids by value and ids of mixed types
+    id_order = pd.factorize(np.asarray(item_count.index), sort=True)[0]
+    item_count = item_count.iloc[np.lexsort((id_order, -item_count.to_numpy()))]
+    count_before = item_count.cumsum() - item_count
+    short_head = item_count.index[count_before / item_count.sum() < short_head_share]
     is_long_tail = ~reco_df[col_item].isin(short_head)
     return is_long_tail.groupby(reco_df[col_user]).mean().mean()
 
