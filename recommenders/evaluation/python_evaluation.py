@@ -1761,3 +1761,159 @@ def distributional_coverage(
     d_coverage = -df_entropy.agg({"entropy(i)": "sum"}).iloc[0]
 
     return d_coverage
+
+
+# Popularity bias metrics
+def _average_item_popularity(train_df, df, col_user, col_item):
+    """Average over the users of df of the mean popularity of their items. The popularity of an
+    item is its number of interactions in train_df, 0 for an item that is not in train_df.
+    """
+    popularity = (
+        df[col_item].map(train_df[col_item].value_counts()).astype(float).fillna(0)
+    )
+    return popularity.groupby(df[col_user]).mean().mean()
+
+
+@_check_column_dtypes_novelty_coverage
+def average_recommendation_popularity(
+    train_df, reco_df, col_user=DEFAULT_USER_COL, col_item=DEFAULT_ITEM_COL
+):
+    """Calculate Average Recommendation Popularity (ARP), the popularity of the recommended items
+    averaged over each recommendation list and then over users. The popularity of an item is its
+    number of interactions in train_df, so an item that is not in train_df has popularity 0.
+    The metric definition is based on formula (5) in the following reference:
+
+    :Citation:
+
+        H. Abdollahpouri, R. Burke and B. Mobasher, Managing popularity bias in recommender
+        systems with personalized re-ranking, FLAIRS 2019, https://arxiv.org/abs/1901.07555
+
+    Args:
+        train_df (pandas.DataFrame): Data set with historical data for users and items they
+                have interacted with; contains col_user, col_item. Assumed to not contain any duplicate rows.
+        reco_df (pandas.DataFrame): Recommender's prediction output, containing col_user, col_item.
+                Assumed to not contain any duplicate user-item pairs.
+        col_user (str): User id column name.
+        col_item (str): Item id column name.
+
+    Returns:
+        float: average recommendation popularity (min=0), NaN if reco_df is empty.
+    """
+    return _average_item_popularity(train_df, reco_df, col_user, col_item)
+
+
+@_check_column_dtypes_novelty_coverage
+def average_percentage_of_long_tail_items(
+    train_df,
+    reco_df,
+    col_user=DEFAULT_USER_COL,
+    col_item=DEFAULT_ITEM_COL,
+    *,
+    short_head_share=0.8,
+):
+    """Calculate Average Percentage of Long Tail items (APLT), the fraction of long-tail items in
+    each recommendation list averaged over users.
+
+    The short head is made of the most popular items that together account for short_head_share
+    of the interactions in train_df. All other items, including the ones that are not in train_df,
+    are long-tail items. Items with the same number of interactions are always on the same side.
+    The metric definition is based on formula (6) in the following reference, which also uses a
+    short head with 80% of the ratings:
+
+    :Citation:
+
+        H. Abdollahpouri, R. Burke and B. Mobasher, Managing popularity bias in recommender
+        systems with personalized re-ranking, FLAIRS 2019, https://arxiv.org/abs/1901.07555
+
+    Args:
+        train_df (pandas.DataFrame): Data set with historical data for users and items they
+                have interacted with; contains col_user, col_item. Assumed to not contain any duplicate rows.
+        reco_df (pandas.DataFrame): Recommender's prediction output, containing col_user, col_item.
+                Assumed to not contain any duplicate user-item pairs.
+        col_user (str): User id column name.
+        col_item (str): Item id column name.
+        short_head_share (float): share of the interactions that belongs to the short head.
+
+    Returns:
+        float: average fraction of long-tail items (min=0, max=1), NaN if reco_df is empty.
+    """
+    item_count = train_df[col_item].value_counts()
+    # Interactions of the items that are strictly more popular than each item
+    count_more_popular = (
+        (item_count.cumsum() - item_count).groupby(item_count).transform("min")
+    )
+    short_head = item_count.index[
+        count_more_popular / item_count.sum() < short_head_share
+    ]
+    is_long_tail = ~reco_df[col_item].isin(short_head)
+    return is_long_tail.groupby(reco_df[col_user]).mean().mean()
+
+
+@_check_column_dtypes_novelty_coverage
+def popularity_lift(
+    train_df, reco_df, col_user=DEFAULT_USER_COL, col_item=DEFAULT_ITEM_COL
+):
+    """Calculate popularity lift, the relative change between the Group Average Popularity (GAP)
+    of the users' histories and of their recommendations:
+    (GAP of recommendations - GAP of histories) / GAP of histories.
+    A positive value means that the recommended items are more popular than the items that
+    the users interacted with.
+
+    The group is made of the users of reco_df that have a history in train_df; other users are
+    ignored. To measure one group of users, pass only their rows of reco_df and the whole train_df.
+    The metric definition is based on formulas (1) and (2), named Delta GAP, in the following reference:
+
+    :Citation:
+
+        H. Abdollahpouri, M. Mansoury, R. Burke and B. Mobasher, The unfairness of popularity
+        bias in recommendation, RMSE workshop at RecSys 2019, https://arxiv.org/abs/1907.13286
+
+    Args:
+        train_df (pandas.DataFrame): Data set with historical data for users and items they
+                have interacted with; contains col_user, col_item. Assumed to not contain any duplicate rows.
+        reco_df (pandas.DataFrame): Recommender's prediction output, containing col_user, col_item.
+                Assumed to not contain any duplicate user-item pairs.
+        col_user (str): User id column name.
+        col_item (str): Item id column name.
+
+    Returns:
+        float: popularity lift (min=-1), NaN if no user of reco_df is in train_df.
+    """
+    reco_df = reco_df[reco_df[col_user].isin(train_df[col_user])]
+    history_df = train_df[train_df[col_user].isin(reco_df[col_user])]
+    gap_history = _average_item_popularity(train_df, history_df, col_user, col_item)
+    gap_reco = _average_item_popularity(train_df, reco_df, col_user, col_item)
+    return (gap_reco - gap_history) / gap_history
+
+
+@_check_column_dtypes_novelty_coverage
+def gini_index(train_df, reco_df, col_user=DEFAULT_USER_COL, col_item=DEFAULT_ITEM_COL):
+    """Calculate the Gini index of the number of times each item is recommended. It is 0 when all
+    items are recommended equally often and 1 when a single item is always recommended.
+
+    The catalog is made of the items of train_df and reco_df, so items that are never
+    recommended count with zero recommendations.
+    The metric definition is based on formula (20) in the following reference:
+
+    :Citation:
+
+        G. Shani and A. Gunawardana, Evaluating Recommendation Systems,
+        Recommender Systems Handbook pp. 257-297, 2010.
+
+    Args:
+        train_df (pandas.DataFrame): Data set with historical data for users and items they
+                have interacted with; contains col_user, col_item. Assumed to not contain any duplicate rows.
+        reco_df (pandas.DataFrame): Recommender's prediction output, containing col_user, col_item.
+                Assumed to not contain any duplicate user-item pairs.
+        col_user (str): User id column name.
+        col_item (str): Item id column name.
+
+    Returns:
+        float: Gini index (min=0, max=1), NaN if reco_df is empty or the catalog has a single item.
+    """
+    catalog = pd.concat([train_df[col_item], reco_df[col_item]]).unique()
+    item_count = reco_df[col_item].value_counts().reindex(catalog, fill_value=0)
+    p = np.sort(item_count.to_numpy()) / reco_df.shape[0]
+    n = p.size
+    j = np.arange(1, n + 1)
+    return np.sum((2 * j - n - 1) * p) / (n - 1)

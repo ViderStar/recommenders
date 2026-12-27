@@ -330,6 +330,7 @@ pr_gate:
     - tests/security/test_dependency_security.py::test_pandas
     - tests/responsible_ai/recommenders/datasets/test_criteo_privacy.py
     - tests/responsible_ai/recommenders/datasets/test_movielens_privacy.py
+    - tests/responsible_ai/recommenders/evaluation/test_popularity_bias.py
     - tests/integration/recommenders/utils/test_k8s_utils.py
 
   # group_notebooks_cpu_001:
